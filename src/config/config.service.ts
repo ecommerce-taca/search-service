@@ -68,4 +68,12 @@ export class AppConfigService {
       this.configService.get('KAFKA_CONSUMER_ENABLED', { infer: true }) ?? true
     );
   }
+
+  get kafkaConsumerFromBeginning(): boolean {
+    return (
+      this.configService.get('KAFKA_CONSUMER_FROM_BEGINNING', {
+        infer: true,
+      }) ?? true
+    );
+  }
 }

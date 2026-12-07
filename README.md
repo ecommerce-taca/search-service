@@ -84,14 +84,52 @@ npm run test:int
   - One JSON line per log with fields: `timestamp`, `level`, `service`, `env`, `version`, `event`, `trace_id`, `span_id`, `request_id`, `route`, `method`, `status_code`, `duration_ms`.
   - Sensitive headers (`authorization`, `cookie`) are redacted.
 
-## 6. Docker Container
+## 6. Running Locally & Docker Compose
+
+In the Taca ecommerce local stack, `product-catalog-service` uses host port `3000`, so `search-service` is exposed on host port `3002` (matching `SEARCH_SERVICE_URL=http://localhost:3002` in `local-auth-proxy`).
+
+### Method A: Run directly on Windows (Elasticsearch in Docker)
+
+1. Ensure `.env` is configured for host access (`PORT=3002`, `ES_NODE=http://localhost:9200`, `KAFKA_BROKERS=localhost:19092`).
+2. Start only Elasticsearch via Docker Compose:
+   ```bash
+   docker compose up -d elasticsearch
+   ```
+3. Run Search Service on Windows:
+   ```bash
+   npm ci
+   npm run start:dev
+   # Or production build:
+   npm run build && npm run start:prod
+   ```
+
+### Method B: Run with Docker Compose (Elasticsearch + Search Service)
+
+`docker-compose.yml` builds `search-service` from `Dockerfile`, connects to `http://elasticsearch:9200` on `search-service_default`, connects to shared Kafka (`kafka:9092`) on external network `auth-user_default`, and exposes `127.0.0.1:3002->3000`.
+
+```bash
+# Build and start Elasticsearch + Search Service
+docker compose up -d --build
+
+# Start/rebuild only search-service (without recreating elasticsearch)
+docker compose up -d --build --no-deps search-service
+
+# Check status and logs
+docker compose ps
+docker compose logs -f search-service
+
+# Stop only search-service (keep elasticsearch and its volume intact)
+docker compose stop search-service
+```
+
+### Standalone Docker Image
 
 ```bash
 # Build multi-stage Docker image
 docker build -t ecommerce-search-service:latest .
 
 # Run container as non-root user
-docker run -p 3000:3000 --env-file .env ecommerce-search-service:latest
+docker run -p 3002:3000 --env-file .env ecommerce-search-service:latest
 ```
 
 ## 7. Reindex & Manual Rollback Procedure (v1)

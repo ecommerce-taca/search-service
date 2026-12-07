@@ -108,7 +108,7 @@ export class KafkaEventConsumer
 
     await this.consumer.subscribe({
       topics,
-      fromBeginning: false,
+      fromBeginning: this.configService.kafkaConsumerFromBeginning ?? true,
     });
 
     this.isRunning = true;
