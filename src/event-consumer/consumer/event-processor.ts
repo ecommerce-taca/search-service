@@ -212,7 +212,7 @@ export class EventProcessor {
         if (err instanceof DocumentMissingError) {
           // Out-of-order delivery across topics: park the event and replay it
           // when the product document gets created.
-          await this.parkEvent(topic, evt);
+          await this.parkEvent(topic, evt, err.productId);
           this.eventsProcessedTotal.labels(topic, 'pending').inc();
           return;
         }
@@ -242,8 +242,9 @@ export class EventProcessor {
         });
       }
       await this.dlqPublisher.recordConsumerState(evt, 'PROCESSED');
-      if (evt.aggregate_id) {
-        await this.replayParkedEvents(evt.aggregate_id, ctx);
+      const replayProductId = this.extractProductId(evt) || evt.aggregate_id;
+      if (replayProductId) {
+        await this.replayParkedEvents(replayProductId, ctx);
       }
     } else {
       this.eventsProcessedTotal.labels(topic, 'failed').inc();
@@ -259,19 +260,31 @@ export class EventProcessor {
     return `pending:${eventId}`;
   }
 
+  /** Extracts product correlation id from payload (e.g. SKU events) or aggregate_id. */
+  private extractProductId(evt: DomainEvent<unknown>): string | undefined {
+    const payload = evt.payload as { product_id?: unknown } | undefined;
+    if (payload && typeof payload.product_id === 'string' && payload.product_id) {
+      return payload.product_id;
+    }
+    return undefined;
+  }
+
   /** Stores an event whose product is not indexed yet in the state index. */
   private async parkEvent(
     topic: string,
     evt: DomainEvent<unknown>,
+    productId?: string,
   ): Promise<void> {
     const index = getConsumerStateIndex(this.configService.esIndexPrefix);
+    const correlationId =
+      productId || this.extractProductId(evt) || evt.aggregate_id || '';
     await this.esClient.index({
       index,
       id: this.pendingId(evt.event_id),
       refresh: true,
       document: {
         event_id: evt.event_id,
-        aggregate_id: evt.aggregate_id || '',
+        aggregate_id: correlationId,
         source_version: evt.version ?? 0,
         processed_at: new Date().toISOString(),
         occurred_at: evt.occurred_at,
@@ -285,7 +298,7 @@ export class EventProcessor {
       },
     });
     this.logger.warn(
-      `Parked ${evt.event_type} ${evt.event_id}: product ${evt.aggregate_id} is not indexed yet`,
+      `Parked ${evt.event_type} ${evt.event_id}: product ${correlationId} is not indexed yet`,
     );
   }
 
