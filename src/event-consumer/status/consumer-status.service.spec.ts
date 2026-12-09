@@ -80,6 +80,87 @@ describe('ConsumerStatusService', () => {
 
       expect(status.lagByTopic['product.events.v1']).toBe(5);
     });
+
+    it('should report 0 lag for empty topic when committed offset is -1', async () => {
+      mockAdmin.fetchTopicOffsets = jest
+        .fn()
+        .mockResolvedValue([
+          { partition: 0, offset: '0', high: '0', low: '0' },
+          { partition: 1, offset: '0', high: '0', low: '0' },
+        ]);
+      mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
+        {
+          topic: 'category.events.v1',
+          partitions: [
+            { partition: 0, offset: '-1' },
+            { partition: 1, offset: '-1' },
+          ],
+        },
+      ]);
+
+      const status = await service.getStatus();
+
+      expect(status.lagByTopic['category.events.v1']).toBe(0);
+      expect(status.state).toBe(ConsumerState.RUNNING);
+    });
+
+    it('should count all messages as lag when topic has data (high > 0) and committed offset is -1', async () => {
+      mockAdmin.fetchTopicOffsets = jest
+        .fn()
+        .mockResolvedValue([
+          { partition: 0, offset: '12', high: '12', low: '0' },
+        ]);
+      mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
+        {
+          topic: 'product.events.v1',
+          partitions: [{ partition: 0, offset: '-1' }],
+        },
+      ]);
+
+      const status = await service.getStatus();
+
+      expect(status.lagByTopic['product.events.v1']).toBe(12);
+      expect(status.state).toBe(ConsumerState.DEGRADED);
+    });
+
+    it('should report 0 lag and RUNNING when consumer has consumed all messages', async () => {
+      mockAdmin.fetchTopicOffsets = jest
+        .fn()
+        .mockResolvedValue([
+          { partition: 0, offset: '100', high: '100', low: '0' },
+        ]);
+      mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
+        { topic: 'product.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+        { topic: 'sku.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+        { topic: 'category.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+        { topic: 'catalog.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+        { topic: 'rating.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+      ]);
+
+      const status = await service.getStatus();
+
+      expect(status.lagByTopic['product.events.v1']).toBe(0);
+      expect(status.state).toBe(ConsumerState.RUNNING);
+    });
+
+    it('should calculate lag when partition has valid committed offset 0 and high > 0', async () => {
+      mockAdmin.fetchTopicOffsets = jest
+        .fn()
+        .mockResolvedValue([
+          { partition: 0, offset: '10', high: '10', low: '0' },
+        ]);
+      mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
+        {
+          topic: 'product.events.v1',
+          partitions: [{ partition: 0, offset: '0' }],
+        },
+      ]);
+
+      const status = await service.getStatus();
+
+      expect(status.lagByTopic['product.events.v1']).toBe(10);
+      expect(status.state).toBe(ConsumerState.DEGRADED);
+    });
   });
 
   describe('[IDX-STS-03] maxLagSeconds calculation', () => {
@@ -102,7 +183,7 @@ describe('ConsumerStatusService', () => {
   });
 
   describe('[IDX-STS-04] dlqCount retrieval', () => {
-    it('[IDX-STS-04] should query search-consumer-state index for docs with status=FAILED', async () => {
+    it('[IDX-STS-04] should query search-consumer-state index for docs with status=DLQ', async () => {
       mockClient.count = jest.fn().mockResolvedValue({ count: 3 });
 
       const status = await service.getStatus();
@@ -110,11 +191,12 @@ describe('ConsumerStatusService', () => {
       expect(mockClient.count).toHaveBeenCalledWith(
         expect.objectContaining({
           query: expect.objectContaining({
-            term: { status: 'FAILED' },
+            term: { status: 'DLQ' },
           }),
         }),
       );
       expect(status.dlqCount).toBe(3);
+      expect(status.state).toBe(ConsumerState.DLQ);
     });
   });
 

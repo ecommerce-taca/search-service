@@ -208,6 +208,62 @@ describe('KafkaEventConsumer & EventProcessor', () => {
       expect(mockConsumer.connect).not.toHaveBeenCalled();
       expect(mockConsumer.subscribe).not.toHaveBeenCalled();
     });
+
+    it('should retry transient UNKNOWN_TOPIC_OR_PARTITION errors with backoff and succeed when topic becomes ready', async () => {
+      const transientErr = Object.assign(
+        new Error('This server does not host this topic-partition'),
+        {
+          name: 'KafkaJSProtocolError',
+          type: 'UNKNOWN_TOPIC_OR_PARTITION',
+          code: 3,
+          retriable: true,
+        },
+      );
+      (mockConsumer.subscribe as jest.Mock)
+        .mockRejectedValueOnce(transientErr)
+        .mockRejectedValueOnce(transientErr)
+        .mockResolvedValueOnce(undefined);
+
+      await consumerService.onApplicationBootstrap();
+
+      expect(mockConsumer.subscribe).toHaveBeenCalledTimes(3);
+      expect(mockConsumer.disconnect).toHaveBeenCalledTimes(2);
+      expect(mockProducer.disconnect).toHaveBeenCalledTimes(2);
+      expect(mockConsumer.run).toHaveBeenCalledTimes(1);
+      expect(mockStatusService.setConsumerState).toHaveBeenLastCalledWith(true);
+    });
+
+    it('should fail fast without retrying on non-retriable configuration/auth errors', async () => {
+      const authErr = Object.assign(new Error('SASL authentication failed'), {
+        name: 'KafkaJSSASLAuthenticationError',
+        retriable: false,
+      });
+      (mockConsumer.connect as jest.Mock).mockRejectedValueOnce(authErr);
+
+      await expect(consumerService.onApplicationBootstrap()).rejects.toThrow(
+        'SASL authentication failed',
+      );
+
+      expect(mockConsumer.connect).toHaveBeenCalledTimes(1);
+      expect(mockConsumer.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockStatusService.setConsumerState).toHaveBeenCalledWith(false);
+    });
+
+    it('should stop retrying cleanly when onApplicationShutdown is called during backoff', async () => {
+      const transientErr = Object.assign(new Error('Broker not available'), {
+        name: 'KafkaJSConnectionError',
+        retriable: true,
+      });
+      (mockConsumer.connect as jest.Mock).mockRejectedValue(transientErr);
+
+      const startPromise = consumerService.onApplicationBootstrap();
+      await new Promise((r) => setTimeout(r, 5));
+      await consumerService.onApplicationShutdown();
+      await expect(startPromise).resolves.toBeUndefined();
+
+      expect(mockConsumer.connect).toHaveBeenCalledTimes(1);
+      expect(mockStatusService.setConsumerState).toHaveBeenCalledWith(false);
+    });
   });
 
   describe('[IDX-CSM-02] manual offset commit after bulk processing', () => {

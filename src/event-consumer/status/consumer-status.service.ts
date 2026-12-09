@@ -134,7 +134,7 @@ export class ConsumerStatusService implements IConsumerStatusProvider {
       const response = await this.client.count({
         index: consumerStateIndex,
         query: {
-          term: { status: 'FAILED' },
+          term: { status: 'DLQ' },
         },
       });
       return response.count ?? 0;
@@ -196,14 +196,21 @@ export class ConsumerStatusService implements IConsumerStatusProvider {
             for (const partitionOffset of topicOffsets) {
               const partitionId = partitionOffset.partition;
               const high = parseInt(partitionOffset.high, 10);
+              if (isNaN(high) || high <= 0) {
+                continue;
+              }
+
               const consumerPartition = consumerTopic?.partitions.find(
                 (p) => p.partition === partitionId,
               );
-              const committed = consumerPartition
+              const rawCommitted = consumerPartition
                 ? parseInt(consumerPartition.offset, 10)
-                : 0;
+                : -1;
+              // Kafka returns -1 when a consumer group has no committed offset yet.
+              const committed =
+                isNaN(rawCommitted) || rawCommitted < 0 ? 0 : rawCommitted;
 
-              if (!isNaN(high) && !isNaN(committed) && high > committed) {
+              if (high > committed) {
                 topicLag += high - committed;
               }
             }
