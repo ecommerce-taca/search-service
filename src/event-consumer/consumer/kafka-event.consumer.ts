@@ -15,6 +15,43 @@ import { ConsumerStatusService } from '../status/consumer-status.service';
 import { DlqPublisher } from './dlq-publisher';
 import { EventProcessor } from './event-processor';
 
+const STARTUP_MAX_ATTEMPTS = 5;
+const STARTUP_BASE_BACKOFF_MS = 2000;
+const STARTUP_MAX_BACKOFF_MS = 30000;
+
+const NON_RETRIABLE_KAFKA_TYPES = new Set([
+  'SASL_AUTHENTICATION_FAILED',
+  'TOPIC_AUTHORIZATION_FAILED',
+  'GROUP_AUTHORIZATION_FAILED',
+  'INVALID_CONFIG',
+  'UNSUPPORTED_SASL_MECHANISM',
+]);
+
+const RETRIABLE_KAFKA_TYPES = new Set([
+  'UNKNOWN_TOPIC_OR_PARTITION',
+  'LEADER_NOT_AVAILABLE',
+  'COORDINATOR_NOT_AVAILABLE',
+  'GROUP_COORDINATOR_NOT_AVAILABLE',
+  'NOT_COORDINATOR',
+  'NETWORK_EXCEPTION',
+  'REQUEST_TIMED_OUT',
+]);
+
+const RETRIABLE_NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EAI_AGAIN',
+]);
+
+const RETRIABLE_KAFKA_ERROR_NAMES = new Set([
+  'KafkaJSConnectionError',
+  'KafkaJSBrokerNotFound',
+  'KafkaJSRequestTimeoutError',
+  'KafkaJSNumberOfRetriesExceeded',
+]);
+
 @Injectable()
 export class KafkaEventConsumer
   implements OnApplicationBootstrap, OnApplicationShutdown
@@ -22,6 +59,9 @@ export class KafkaEventConsumer
   private readonly logger = new Logger(KafkaEventConsumer.name);
   private consumer?: Consumer;
   private isRunning = false;
+  private isShuttingDown = false;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryResolve?: () => void;
   private readonly eventLagSeconds: Gauge<string>;
 
   constructor(
@@ -65,28 +105,15 @@ export class KafkaEventConsumer
   }
 
   async onApplicationShutdown(): Promise<void> {
+    this.isShuttingDown = true;
+    this.cancelPendingRetry();
     this.isRunning = false;
     this.consumerStatusService.setConsumerState(false);
-    if (this.consumer) {
-      try {
-        await this.consumer.disconnect();
-      } catch (err: unknown) {
-        this.logger.error(
-          `Error disconnecting Kafka consumer: ${err instanceof Error ? err.name : 'UnknownError'}`,
-        );
-      }
-    }
-    try {
-      await this.dlqPublisher.disconnect();
-    } catch (err: unknown) {
-      this.logger.error(
-        `Error disconnecting DLQ publisher: ${err instanceof Error ? err.name : 'UnknownError'}`,
-      );
-    }
+    await this.cleanupConnections();
   }
 
   async start(): Promise<void> {
-    if (!this.kafka) {
+    if (!this.kafka || this.isShuttingDown) {
       return;
     }
 
@@ -99,6 +126,46 @@ export class KafkaEventConsumer
       getKafkaTopic(KAFKA_TOPICS.RATING_EVENTS, prefix),
     ];
 
+    const baseBackoffMs =
+      process.env.NODE_ENV === 'test' ? 10 : STARTUP_BASE_BACKOFF_MS;
+
+    for (let attempt = 1; attempt <= STARTUP_MAX_ATTEMPTS; attempt++) {
+      if (this.isShuttingDown) {
+        return;
+      }
+      try {
+        await this.connectAndSubscribeOnce(topics);
+        return;
+      } catch (err: unknown) {
+        this.isRunning = false;
+        this.consumerStatusService.setConsumerState(false);
+        await this.cleanupConnections();
+
+        if (this.isShuttingDown) {
+          return;
+        }
+
+        const retriable = this.isRetriableStartupError(err);
+        if (!retriable || attempt >= STARTUP_MAX_ATTEMPTS) {
+          this.logger.error(
+            `Kafka consumer startup failed${retriable ? ` after ${attempt} attempts` : ' with non-retriable error'}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          throw err;
+        }
+
+        const delayMs = Math.min(
+          baseBackoffMs * 2 ** (attempt - 1),
+          STARTUP_MAX_BACKOFF_MS,
+        );
+        this.logger.warn(
+          `Kafka consumer startup attempt ${attempt}/${STARTUP_MAX_ATTEMPTS} failed (${err instanceof Error ? err.message : String(err)}); retrying in ${delayMs}ms`,
+        );
+        await this.sleepWithShutdownCheck(delayMs);
+      }
+    }
+  }
+
+  private async connectAndSubscribeOnce(topics: string[]): Promise<void> {
     this.consumer = this.kafka.consumer({
       groupId: this.configService.kafkaGroupId || 'search-service-group',
     });
@@ -174,5 +241,98 @@ export class KafkaEventConsumer
         }
       },
     });
+  }
+
+  private isRetriableStartupError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') {
+      return false;
+    }
+    if (err instanceof TypeError || err instanceof RangeError) {
+      return false;
+    }
+    const record = err as {
+      name?: unknown;
+      type?: unknown;
+      code?: unknown;
+      retriable?: unknown;
+      cause?: { code?: unknown };
+    };
+    const name = typeof record.name === 'string' ? record.name : '';
+    const type = typeof record.type === 'string' ? record.type : '';
+    const code = record.code;
+    const causeCode = record.cause?.code;
+
+    if (
+      name === 'KafkaJSSASLAuthenticationError' ||
+      name === 'KafkaJSNonRetriableError' ||
+      NON_RETRIABLE_KAFKA_TYPES.has(type)
+    ) {
+      return false;
+    }
+    if (RETRIABLE_KAFKA_TYPES.has(type)) {
+      return true;
+    }
+    if (record.retriable === false) {
+      return false;
+    }
+    if (record.retriable === true) {
+      return true;
+    }
+    if (RETRIABLE_KAFKA_ERROR_NAMES.has(name)) {
+      return true;
+    }
+    if (
+      (typeof code === 'string' && RETRIABLE_NETWORK_CODES.has(code)) ||
+      (typeof causeCode === 'string' && RETRIABLE_NETWORK_CODES.has(causeCode))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private async cleanupConnections(): Promise<void> {
+    if (this.consumer) {
+      try {
+        await this.consumer.disconnect();
+      } catch (err: unknown) {
+        this.logger.error(
+          `Error disconnecting Kafka consumer: ${err instanceof Error ? err.name : 'UnknownError'}`,
+        );
+      } finally {
+        this.consumer = undefined;
+      }
+    }
+    try {
+      await this.dlqPublisher.disconnect();
+    } catch (err: unknown) {
+      this.logger.error(
+        `Error disconnecting DLQ publisher: ${err instanceof Error ? err.name : 'UnknownError'}`,
+      );
+    }
+  }
+
+  private sleepWithShutdownCheck(ms: number): Promise<void> {
+    if (this.isShuttingDown) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.retryResolve = resolve;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        this.retryResolve = undefined;
+        resolve();
+      }, ms);
+    });
+  }
+
+  private cancelPendingRetry(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    if (this.retryResolve) {
+      this.retryResolve();
+      this.retryResolve = undefined;
+    }
   }
 }

@@ -50,6 +50,7 @@ describe('EventProcessor', () => {
     recordConsumerState: jest.Mock;
   };
   let productHandler: { handle: jest.Mock };
+  let skuHandler: { handle: jest.Mock; handleSkusUpdated: jest.Mock };
   let catalogHandler: { handle: jest.Mock };
   let registry: Registry;
   let processor: EventProcessor;
@@ -67,6 +68,10 @@ describe('EventProcessor', () => {
       recordConsumerState: jest.fn().mockResolvedValue(undefined),
     };
     productHandler = { handle: jest.fn().mockResolvedValue(undefined) };
+    skuHandler = {
+      handle: jest.fn().mockResolvedValue(undefined),
+      handleSkusUpdated: jest.fn().mockResolvedValue(undefined),
+    };
     catalogHandler = { handle: jest.fn() };
     registry = new Registry();
     processor = new EventProcessor(
@@ -75,7 +80,7 @@ describe('EventProcessor', () => {
       { getRegistry: () => registry } as never,
       dlq as never,
       productHandler as never,
-      { handle: jest.fn() } as never,
+      skuHandler as never,
       { handle: jest.fn() } as never,
       catalogHandler as never,
       { handle: jest.fn() } as never,
@@ -160,6 +165,71 @@ describe('EventProcessor', () => {
     expect(esClient.delete).toHaveBeenCalledWith({
       index: 'search-consumer-state',
       id: 'pending:evt-cat',
+    });
+  });
+
+  it('parks sku.created under product_id (not sku_id) and replays it when product.created arrives', async () => {
+    const skuTopic = getKafkaTopic(KAFKA_TOPICS.SKU_EVENTS, '');
+    const skuCreated = {
+      event_id: 'evt-sku-1',
+      schema_version: 1,
+      event_type: 'sku.created',
+      occurred_at: 1792031012815,
+      aggregate_type: 'SKU',
+      aggregate_id: 'sku-1',
+      version: 1,
+      payload: { sku_id: 'sku-1', product_id: 'prod-1', status: 'ACTIVE' },
+    };
+    skuHandler.handle.mockRejectedValueOnce(new DocumentMissingError('prod-1'));
+
+    await processor.processMessage(skuTopic, message(skuCreated));
+
+    expect(esClient.index).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'pending:evt-sku-1',
+        document: expect.objectContaining({
+          status: 'PENDING',
+          aggregate_id: 'prod-1',
+          topic: skuTopic,
+          event: expect.objectContaining({ aggregate_id: 'sku-1' }),
+        }),
+      }),
+    );
+
+    esClient.search.mockResolvedValue({
+      hits: {
+        hits: [
+          {
+            _id: 'pending:evt-sku-1',
+            _source: { topic: skuTopic, event: skuCreated },
+          },
+        ],
+      },
+    });
+    skuHandler.handle.mockResolvedValue(undefined);
+
+    await processor.processMessage(PRODUCT_TOPIC, message(created));
+
+    expect(esClient.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({
+          bool: expect.objectContaining({
+            filter: expect.arrayContaining([
+              { term: { status: 'PENDING' } },
+              { term: { aggregate_id: 'prod-1' } },
+            ]),
+          }),
+        }),
+      }),
+    );
+    expect(skuHandler.handle).toHaveBeenCalledWith(skuCreated);
+    expect(dlq.recordConsumerState).toHaveBeenCalledWith(
+      skuCreated,
+      'PROCESSED',
+    );
+    expect(esClient.delete).toHaveBeenCalledWith({
+      index: 'search-consumer-state',
+      id: 'pending:evt-sku-1',
     });
   });
 
