@@ -170,6 +170,7 @@ describe('KafkaEventConsumer & EventProcessor', () => {
       expect(mockConsumer.connect).toHaveBeenCalled();
       expect(mockConsumer.subscribe).toHaveBeenCalledWith(
         expect.objectContaining({
+          fromBeginning: true,
           topics: expect.arrayContaining([
             'test-product.events.v1',
             'test-sku.events.v1',
@@ -177,6 +178,20 @@ describe('KafkaEventConsumer & EventProcessor', () => {
             'test-catalog.events.v1',
             'test-rating.events.v1',
           ]),
+        }),
+      );
+    });
+
+    it('should respect kafkaConsumerFromBeginning=false when configured', async () => {
+      const module = await createTestModule({
+        config: { kafkaConsumerFromBeginning: false },
+      });
+      const customConsumer = module.get<KafkaEventConsumer>(KafkaEventConsumer);
+      await customConsumer.onApplicationBootstrap();
+
+      expect(mockConsumer.subscribe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromBeginning: false,
         }),
       );
     });
