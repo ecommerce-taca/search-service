@@ -263,7 +263,11 @@ export class EventProcessor {
   /** Extracts product correlation id from payload (e.g. SKU events) or aggregate_id. */
   private extractProductId(evt: DomainEvent<unknown>): string | undefined {
     const payload = evt.payload as { product_id?: unknown } | undefined;
-    if (payload && typeof payload.product_id === 'string' && payload.product_id) {
+    if (
+      payload &&
+      typeof payload.product_id === 'string' &&
+      payload.product_id
+    ) {
       return payload.product_id;
     }
     return undefined;

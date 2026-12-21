@@ -82,12 +82,10 @@ describe('ConsumerStatusService', () => {
     });
 
     it('should report 0 lag for empty topic when committed offset is -1', async () => {
-      mockAdmin.fetchTopicOffsets = jest
-        .fn()
-        .mockResolvedValue([
-          { partition: 0, offset: '0', high: '0', low: '0' },
-          { partition: 1, offset: '0', high: '0', low: '0' },
-        ]);
+      mockAdmin.fetchTopicOffsets = jest.fn().mockResolvedValue([
+        { partition: 0, offset: '0', high: '0', low: '0' },
+        { partition: 1, offset: '0', high: '0', low: '0' },
+      ]);
       mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
         {
           topic: 'category.events.v1',
@@ -130,11 +128,26 @@ describe('ConsumerStatusService', () => {
           { partition: 0, offset: '100', high: '100', low: '0' },
         ]);
       mockAdmin.fetchOffsets = jest.fn().mockResolvedValue([
-        { topic: 'product.events.v1', partitions: [{ partition: 0, offset: '100' }] },
-        { topic: 'sku.events.v1', partitions: [{ partition: 0, offset: '100' }] },
-        { topic: 'category.events.v1', partitions: [{ partition: 0, offset: '100' }] },
-        { topic: 'catalog.events.v1', partitions: [{ partition: 0, offset: '100' }] },
-        { topic: 'rating.events.v1', partitions: [{ partition: 0, offset: '100' }] },
+        {
+          topic: 'product.events.v1',
+          partitions: [{ partition: 0, offset: '100' }],
+        },
+        {
+          topic: 'sku.events.v1',
+          partitions: [{ partition: 0, offset: '100' }],
+        },
+        {
+          topic: 'category.events.v1',
+          partitions: [{ partition: 0, offset: '100' }],
+        },
+        {
+          topic: 'catalog.events.v1',
+          partitions: [{ partition: 0, offset: '100' }],
+        },
+        {
+          topic: 'rating.events.v1',
+          partitions: [{ partition: 0, offset: '100' }],
+        },
       ]);
 
       const status = await service.getStatus();
