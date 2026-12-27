@@ -30,6 +30,7 @@ export enum SuggestionType {
   QUERY = 'QUERY',
   PRODUCT = 'PRODUCT',
   BRAND = 'BRAND',
+  CATEGORY = 'CATEGORY',
 }
 
 export enum SortOption {

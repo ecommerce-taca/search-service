@@ -105,6 +105,7 @@ export class SuggestService {
 
     const foldedPrefix = foldText(trimmedPrefix);
     const querySuggestions = this.toQuerySuggestions(res, foldedPrefix);
+    const categorySuggestions = this.toCategorySuggestions(res, foldedPrefix);
     const productSuggestions = this.toProductSuggestions(
       res,
       query.category_id,
@@ -113,6 +114,7 @@ export class SuggestService {
 
     return this.merge(
       querySuggestions,
+      categorySuggestions,
       productSuggestions,
       brandSuggestions,
       limit,
@@ -251,6 +253,26 @@ export class SuggestService {
             },
           },
         },
+        categories_global: {
+          global: {},
+          aggregations: {
+            categories_filtered: {
+              filter: {
+                bool: {
+                  filter: baseFilter,
+                },
+              },
+              aggregations: {
+                category_terms: {
+                  terms: {
+                    field: 'category_path',
+                    size: 100,
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     };
   }
@@ -368,14 +390,60 @@ export class SuggestService {
     return brandSuggestions;
   }
 
+  private toCategorySuggestions(
+    res: estypes.SearchResponse<ProductDocSource>,
+    foldedPrefix: string,
+  ): Suggestion[] {
+    const categorySuggestions: Suggestion[] = [];
+    const aggs = res.aggregations;
+    if (!aggs) {
+      return categorySuggestions;
+    }
+
+    let buckets: Array<{ key?: string | number; doc_count?: number }> = [];
+    const globalAgg = aggs.categories_global as
+      | (estypes.AggregationsGlobalAggregate & Record<string, unknown>)
+      | undefined;
+    if (globalAgg?.categories_filtered) {
+      const filterAgg = globalAgg.categories_filtered as
+        | (estypes.AggregationsFilterAggregate & Record<string, unknown>)
+        | undefined;
+      const termsAgg = filterAgg?.category_terms as
+        | estypes.AggregationsStringTermsAggregate
+        | undefined;
+      if (Array.isArray(termsAgg?.buckets)) {
+        buckets = termsAgg.buckets;
+      }
+    }
+
+    for (const bucket of buckets) {
+      const catName = String(bucket.key ?? '').trim();
+      if (!catName) continue;
+      const foldedCat = foldText(catName);
+      const matchesPrefix =
+        foldedCat.startsWith(foldedPrefix) ||
+        foldedCat.split(/\s+/).some((w) => w.startsWith(foldedPrefix));
+      if (matchesPrefix) {
+        categorySuggestions.push({
+          text: catName,
+          type: SuggestionType.CATEGORY,
+        });
+      }
+    }
+
+    return categorySuggestions;
+  }
+
   private merge(
     querySuggestions: Suggestion[],
+    categorySuggestions: Suggestion[],
     productSuggestions: Suggestion[],
     brandSuggestions: Suggestion[],
     limit: number,
   ): Suggestion[] {
     const combined: Suggestion[] = [
       ...querySuggestions,
+      ...categorySuggestions,
       ...productSuggestions,
       ...brandSuggestions,
     ];
