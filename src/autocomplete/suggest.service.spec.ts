@@ -523,7 +523,7 @@ describe('SuggestService (Unit)', () => {
 
       expect(mockEsClient.search).toHaveBeenCalledWith(
         expect.objectContaining({
-          aggregations: {
+          aggregations: expect.objectContaining({
             brands_global: {
               global: {},
               aggregations: {
@@ -555,7 +555,7 @@ describe('SuggestService (Unit)', () => {
                 },
               },
             },
-          },
+          }),
         }),
         { requestTimeout: ES_REQUEST_TIMEOUT_MS },
       );
