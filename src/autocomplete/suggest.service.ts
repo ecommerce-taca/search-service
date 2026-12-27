@@ -409,8 +409,7 @@ export class SuggestService {
         | (estypes.AggregationsFilterAggregate & Record<string, unknown>)
         | undefined;
       const termsAgg = filterAgg?.category_terms as
-        | estypes.AggregationsStringTermsAggregate
-        | undefined;
+        estypes.AggregationsStringTermsAggregate | undefined;
       if (Array.isArray(termsAgg?.buckets)) {
         buckets = termsAgg.buckets;
       }
