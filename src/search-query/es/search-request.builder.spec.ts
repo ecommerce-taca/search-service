@@ -59,7 +59,7 @@ describe('SearchRequestBuilder', () => {
     expect(hasPublishedFilter).toBe(true);
   });
 
-  it('SQ-U-22: constructs multi_match on title^3, brand^2, description and title_exact^5 when text is present', () => {
+  it('SQ-U-22: constructs 3-tier multi_match (exact/cross_fields, prefix, fuzzy) with category_path and title_exact^6 when text is present', () => {
     const req = builder.build({
       ...baseParsed,
       text: 'áo khoác',
@@ -69,15 +69,45 @@ describe('SearchRequestBuilder', () => {
     expect(boolQuery?.must).toBeDefined();
 
     const mustClause = (boolQuery?.must as Array<Record<string, unknown>>)[0];
-    const multiMatch = mustClause.multi_match as {
-      query: string;
-      fields: string[];
-      operator: string;
+    const nestedBool = mustClause.bool as {
+      should: Array<{
+        multi_match: {
+          query: string;
+          fields: string[];
+          operator: string;
+          type?: string;
+          fuzziness?: string;
+          prefix_length?: number;
+        };
+      }>;
+      minimum_should_match: number;
     };
 
-    expect(multiMatch.query).toBe('áo khoác');
-    expect(multiMatch.fields).toEqual(['title^3', 'brand^2', 'description']);
-    expect(multiMatch.operator).toBe('and');
+    expect(nestedBool.minimum_should_match).toBe(1);
+    expect(nestedBool.should).toHaveLength(3);
+
+    // Tier 1: exact / cross_fields including category_path.text & brand.text
+    expect(nestedBool.should[0].multi_match.query).toBe('áo khoác');
+    expect(nestedBool.should[0].multi_match.type).toBe('cross_fields');
+    expect(nestedBool.should[0].multi_match.operator).toBe('and');
+    expect(nestedBool.should[0].multi_match.fields).toEqual([
+      'title^4',
+      'brand.text^3',
+      'category_path.text^2',
+      'description',
+    ]);
+
+    // Tier 2: word-start prefix
+    expect(nestedBool.should[1].multi_match.fields).toEqual([
+      'title.prefix^1.5',
+      'brand.prefix^1.2',
+      'category_path.prefix^1.0',
+    ]);
+    expect(nestedBool.should[1].multi_match.operator).toBe('and');
+
+    // Tier 3: typo tolerance
+    expect(nestedBool.should[2].multi_match.fuzziness).toBe('AUTO');
+    expect(nestedBool.should[2].multi_match.prefix_length).toBe(1);
 
     const shouldClause = (
       boolQuery?.should as Array<Record<string, unknown>>
@@ -86,7 +116,7 @@ describe('SearchRequestBuilder', () => {
       title_exact: { value: string; boost: number };
     };
     expect(termExact.title_exact.value).toBe('áo khoác');
-    expect(termExact.title_exact.boost).toBe(5);
+    expect(termExact.title_exact.boost).toBe(6);
 
     // Visibility filter is preserved
     const filters = (

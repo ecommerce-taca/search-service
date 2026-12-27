@@ -64,12 +64,18 @@ describe('SearchQuery (e2e HTTP Contract Tests without cluster)', () => {
       async (params: {
         query?: {
           bool?: {
-            must?: Array<{ multi_match?: { query?: string } }>;
+            must?: Array<{
+              multi_match?: { query?: string };
+              bool?: { should?: Array<{ multi_match?: { query?: string } }> };
+            }>;
           };
         };
         [key: string]: unknown;
       }) => {
-        const textQuery = params.query?.bool?.must?.[0]?.multi_match?.query;
+        const firstMust = params.query?.bool?.must?.[0];
+        const textQuery =
+          firstMust?.multi_match?.query ??
+          firstMust?.bool?.should?.[0]?.multi_match?.query;
 
         // SQ-E-05: timeout simulation
         if (textQuery === 'slowquery') {
@@ -373,7 +379,10 @@ describe('SearchQuery (e2e HTTP Contract Tests without cluster)', () => {
     // Verify ES query was constructed safely with plain string
     const lastCall =
       mockSearchFn.mock.calls[mockSearchFn.mock.calls.length - 1][0];
-    const textPassed = lastCall.query?.bool?.must?.[0]?.multi_match?.query;
+    const firstMust = lastCall.query?.bool?.must?.[0];
+    const textPassed =
+      firstMust?.multi_match?.query ??
+      firstMust?.bool?.should?.[0]?.multi_match?.query;
     expect(textPassed).toBe(injection);
   });
 

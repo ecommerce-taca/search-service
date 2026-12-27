@@ -73,10 +73,48 @@ export class SearchRequestBuilder {
     if (parsed.text) {
       boolQuery.must = [
         {
-          multi_match: {
-            query: parsed.text,
-            fields: ['title^3', 'brand^2', 'description'],
-            operator: 'and',
+          bool: {
+            should: [
+              {
+                multi_match: {
+                  query: parsed.text,
+                  fields: [
+                    'title^4',
+                    'brand.text^3',
+                    'category_path.text^2',
+                    'description',
+                  ],
+                  type: 'cross_fields',
+                  operator: 'and',
+                },
+              },
+              {
+                multi_match: {
+                  query: parsed.text,
+                  fields: [
+                    'title.prefix^1.5',
+                    'brand.prefix^1.2',
+                    'category_path.prefix^1.0',
+                  ],
+                  type: 'cross_fields',
+                  operator: 'and',
+                },
+              },
+              {
+                multi_match: {
+                  query: parsed.text,
+                  fields: [
+                    'title^1.0',
+                    'brand.text^0.8',
+                    'category_path.text^0.6',
+                  ],
+                  fuzziness: 'AUTO',
+                  prefix_length: 1,
+                  operator: 'and',
+                },
+              },
+            ],
+            minimum_should_match: 1,
           },
         },
       ];
@@ -85,7 +123,7 @@ export class SearchRequestBuilder {
           term: {
             title_exact: {
               value: parsed.text,
-              boost: 5,
+              boost: 6,
             },
           },
         },
